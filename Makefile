@@ -14,7 +14,7 @@ Q = $(if $(filter 1,$V),,@)
 all: debug
 
 clean:
-	$Q rm bin/*
+	$Q rm -f bin/ssp
 
 # Debug build: enable race detection, don't strip symbols
 debug: fmt vet
