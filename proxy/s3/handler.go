@@ -5,6 +5,7 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	pathpkg "path"
 	"strconv"
 	"strings"
 	"time"
@@ -226,7 +227,7 @@ func (h *handler) serveFile(w http.ResponseWriter, r *http.Request, path string)
 func (h *handler) hasObject(r *http.Request, path string) bool {
 	i := &s3.HeadObjectInput{
 		Bucket: aws.String(h.Bucket),
-		Key:    aws.String(path),
+		Key:    aws.String(objectKey(path)),
 	}
 	_, err := h.Client.HeadObject(r.Context(), i)
 	return err == nil
@@ -235,9 +236,25 @@ func (h *handler) hasObject(r *http.Request, path string) bool {
 func (h *handler) getObject(r *http.Request, path string) (*s3.GetObjectOutput, error) {
 	i := &s3.GetObjectInput{
 		Bucket: aws.String(h.Bucket),
-		Key:    aws.String(path),
+		Key:    aws.String(objectKey(path)),
 	}
 	return h.Client.GetObject(r.Context(), i)
+}
+
+// objectKey cleans a key the way the pre-GA aws-sdk-go-v2 cleaned every HeadObject and GetObject
+// path: repeated slashes collapse, "." and ".." segments resolve, and a trailing slash stays. The GA
+// SDK sends keys exactly as given. Configs that lean on the old cleaning, such as an s3_prefix
+// ending in a slash, keep fetching the same objects.
+//
+// Listings send their prefix as a query parameter, which the old SDK never cleaned, so they don't
+// go through here.
+func objectKey(key string) string {
+	p := "/" + key
+	cleaned := pathpkg.Clean(p)
+	if strings.HasSuffix(p, "/") && !strings.HasSuffix(cleaned, "/") {
+		cleaned += "/"
+	}
+	return strings.TrimPrefix(cleaned, "/")
 }
 
 func (h *handler) listObjects(r *http.Request, prefix string) (*s3.ListObjectsV2Output, error) {

@@ -164,6 +164,10 @@ var testBucketContents = fakeS3{
 			ErrorStatus: http.StatusForbidden,
 			ErrorXML:    accessDeniedXML,
 		},
+		"users/alice/page.txt": {
+			Body:    "page",
+			Headers: map[string]string{"Content-Type": "text/plain"},
+		},
 	},
 	Listings: map[string]string{
 		"":     rootListingXML,
@@ -247,6 +251,25 @@ var serveHTTPTests = []serveHTTPTest{
 		Options:    proxy.Options{IndexFiles: []string{"index.html"}},
 		WantStatus: http.StatusOK,
 		WantHeader: map[string]string{"Content-Type": "text/html"},
+		WantBody:   "<p>index</p>",
+	},
+	{
+		Name:       "repeated slashes in a key collapse, as from an s3_prefix ending in a slash",
+		Path:       "/users//alice//page.txt",
+		WantStatus: http.StatusOK,
+		WantBody:   "page",
+	},
+	{
+		Name:       "dot-dot segments in a key resolve, as the pre-GA SDK did",
+		Path:       "/users/bob/../alice/page.txt",
+		WantStatus: http.StatusOK,
+		WantBody:   "page",
+	},
+	{
+		Name:       "index lookup collapses repeated slashes",
+		Path:       "/withindex//",
+		Options:    proxy.Options{IndexFiles: []string{"index.html"}},
+		WantStatus: http.StatusOK,
 		WantBody:   "<p>index</p>",
 	},
 	{
