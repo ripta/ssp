@@ -141,19 +141,23 @@ func (h *handler) serveFile(w http.ResponseWriter, r *http.Request, path string)
 	if err != nil {
 		// The SDK wraps transport failures in a ResponseError too, around a placeholder response with
 		// status 0. Only an error that S3 itself answered carries a status worth passing on.
+		//
+		// The client gets the status text alone. S3 error messages can name the bucket, the caller's
+		// IAM role, and its account ID, so the message and request ID go only to the log.
 		var respErr *awshttp.ResponseError
 		if errors.As(err, &respErr) && respErr.HTTPStatusCode() != 0 {
-			var code, msg string
+			var code string
 			if apiErr, ok := errors.AsType[smithy.APIError](err); ok {
-				code, msg = apiErr.ErrorCode(), apiErr.ErrorMessage()
+				code = apiErr.ErrorCode()
 			}
 
+			status := respErr.HTTPStatusCode()
 			log.Error().Err(err).
-				Int("amz_status_code", respErr.HTTPStatusCode()).
+				Int("amz_status_code", status).
 				Str("amz_code", code).
 				Str("amz_request_id", respErr.ServiceRequestID()).
 				Msg("")
-			http.Error(w, msg+" Request ID: "+respErr.ServiceRequestID(), respErr.HTTPStatusCode())
+			http.Error(w, http.StatusText(status), status)
 		} else {
 			log.Error().Err(err).Msg("generic s3 download error")
 			http.Error(w, http.StatusText(http.StatusServiceUnavailable), http.StatusServiceUnavailable)

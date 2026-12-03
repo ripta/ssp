@@ -43,6 +43,11 @@ func newTestHandler(endpoint string, hc *http.Client, opts proxy.Options) *handl
 const noSuchKeyXML = `<?xml version="1.0" encoding="UTF-8"?>
 <Error><Code>NoSuchKey</Code><Message>The specified key does not exist.</Message><RequestId>REQ123</RequestId></Error>`
 
+// accessDeniedXML follows the message S3 sends for a denied request. It names the caller's role,
+// the account ID, and the bucket, none of which may reach the client.
+const accessDeniedXML = `<?xml version="1.0" encoding="UTF-8"?>
+<Error><Code>AccessDenied</Code><Message>User: arn:aws:sts::123456789012:assumed-role/ssp-reader/i-0abc123 is not authorized to perform: s3:GetObject on resource: "arn:aws:s3:::test-bucket/secret.txt" because no identity-based policy allows the s3:GetObject action</Message><RequestId>REQ123</RequestId></Error>`
+
 const rootListingXML = `<?xml version="1.0" encoding="UTF-8"?>
 <ListBucketResult xmlns="http://s3.amazonaws.com/doc/2006-03-01/">
 <Name>test-bucket</Name><Prefix></Prefix><Delimiter>/</Delimiter><KeyCount>2</KeyCount><MaxKeys>1000</MaxKeys><IsTruncated>false</IsTruncated>
@@ -57,10 +62,14 @@ const subListingXML = `<?xml version="1.0" encoding="UTF-8"?>
 <CommonPrefixes><Prefix>sub/deeper/</Prefix></CommonPrefixes>
 </ListBucketResult>`
 
-// fakeObject is one object in a fakeS3 bucket. Its headers go out on both HEAD and GET.
+// fakeObject is one object in a fakeS3 bucket. Its headers go out on both HEAD and GET. A nonzero
+// ErrorStatus answers every request for it with that status and ErrorXML instead.
 type fakeObject struct {
 	Body    string
 	Headers map[string]string
+
+	ErrorStatus int
+	ErrorXML    string
 }
 
 // fakeS3 answers path-style HeadObject, GetObject, and ListObjectsV2 requests for testBucket.
@@ -93,14 +102,18 @@ func (f fakeS3) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 	obj, ok := f.Objects[strings.TrimPrefix(rest, "/")]
 	if !ok {
+		obj = fakeObject{ErrorStatus: http.StatusNotFound, ErrorXML: noSuchKeyXML}
+	}
+
+	if obj.ErrorStatus != 0 {
 		if r.Method == http.MethodHead {
-			w.WriteHeader(http.StatusNotFound)
+			w.WriteHeader(obj.ErrorStatus)
 			return
 		}
 
 		w.Header().Set("Content-Type", "application/xml")
-		w.WriteHeader(http.StatusNotFound)
-		io.WriteString(w, noSuchKeyXML)
+		w.WriteHeader(obj.ErrorStatus)
+		io.WriteString(w, obj.ErrorXML)
 		return
 	}
 
@@ -147,6 +160,10 @@ var testBucketContents = fakeS3{
 			Body:    "<p>index</p>",
 			Headers: map[string]string{"Content-Type": "text/html"},
 		},
+		"secret.txt": {
+			ErrorStatus: http.StatusForbidden,
+			ErrorXML:    accessDeniedXML,
+		},
 	},
 	Listings: map[string]string{
 		"":     rootListingXML,
@@ -189,10 +206,16 @@ var serveHTTPTests = []serveHTTPTest{
 		WantBody: "hello world",
 	},
 	{
-		Name:       "missing object reports the S3 error and request ID",
+		Name:       "missing object is a 404 without the S3 message",
 		Path:       "/nope.txt",
 		WantStatus: http.StatusNotFound,
-		WantBody:   "The specified key does not exist. Request ID: REQ123\n",
+		WantBody:   "Not Found\n",
+	},
+	{
+		Name:       "access denied hides the caller's role, account, and bucket",
+		Path:       "/secret.txt",
+		WantStatus: http.StatusForbidden,
+		WantBody:   "Forbidden\n",
 	},
 	{
 		Name:       "website redirect",
