@@ -2,7 +2,7 @@ BUILD_DATE := `date -u +%Y%m%d`
 VERSION := $(shell git describe --tags --dirty 2>/dev/null || echo v0.0.1)
 
 PKGS = $(or $(PKG),$(shell go list ./...))
-FIXFILES = $(shell goimports -l $(shell go list -f '{{.Dir}}' ./...))
+FIXFILES = $(shell go tool goimports -l $(shell go list -f '{{.Dir}}' ./...))
 
 V = 0
 Q = $(if $(filter 1,$V),,@)
@@ -16,22 +16,18 @@ clean:
 debug: fmt vet
 	$Q go build -v -ldflags "-X main.BuildVersion=$(VERSION) -X main.BuildDate=$(BUILD_DATE)" -o bin/ssp -race ./cmd/ssp
 
-dep-godoc:
-	$Q go get -v golang.org/x/tools/cmd/godoc
-
-dep-goimports:
-	$Q go get -v golang.org/x/tools/cmd/goimports
-
-doc: dep-godoc
-	godoc -http=:8080 -index
+# goimports and pkgsite are go.mod tool dependencies, so `go tool` builds the pinned version on
+# demand. `go get` would only add them to go.mod, never install them.
+doc:
+	go tool pkgsite -http=:8080
 
 docker-build:
 	$Q docker build -t ripta/ssp:latest --build-arg BUILD_DATE=$(BUILD_DATE) --build-arg VERSION=$(VERSION) .
 
-fmt: dep-goimports
+fmt:
 	$Q for src in $(FIXFILES); \
 		do \
-			goimports -w $$src; \
+			go tool goimports -w $$src; \
 		done
 
 install: all
