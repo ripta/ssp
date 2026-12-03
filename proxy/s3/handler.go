@@ -164,6 +164,7 @@ func (h *handler) serveFile(w http.ResponseWriter, r *http.Request, path string)
 		}
 		return
 	}
+	defer obj.Body.Close()
 
 	// Immediately handle website redirects
 	if aws.ToString(obj.WebsiteRedirectLocation) != "" {

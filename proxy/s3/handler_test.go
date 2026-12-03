@@ -1,11 +1,14 @@
 package s3
 
 import (
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"strconv"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
@@ -322,5 +325,81 @@ func TestServeHTTPUnreachable(t *testing.T) {
 	}
 	if got, want := rec.Body.String(), "Service Unavailable\n"; got != want {
 		t.Errorf("body = %q, want %q", got, want)
+	}
+}
+
+// bodyTracker wraps the S3 client's transport and counts response bodies it handed out that nobody
+// has closed yet.
+type bodyTracker struct {
+	base http.RoundTripper
+	open atomic.Int64
+}
+
+func (b *bodyTracker) RoundTrip(req *http.Request) (*http.Response, error) {
+	resp, err := b.base.RoundTrip(req)
+	if err != nil {
+		return nil, err
+	}
+
+	b.open.Add(1)
+	resp.Body = &trackedBody{ReadCloser: resp.Body, tracker: b}
+	return resp, nil
+}
+
+type trackedBody struct {
+	io.ReadCloser
+	tracker *bodyTracker
+	once    sync.Once
+}
+
+func (t *trackedBody) Close() error {
+	t.once.Do(func() { t.tracker.open.Add(-1) })
+	return t.ReadCloser.Close()
+}
+
+func trackingClient(tracker *bodyTracker) func(*httptest.Server) *http.Client {
+	return func(srv *httptest.Server) *http.Client {
+		tracker.base = srv.Client().Transport
+		return &http.Client{Transport: tracker}
+	}
+}
+
+// TestServeHTTPClosesObjectBody checks that no S3 response body is left open once the handler
+// returns, on every path through serveFile. An unclosed GetObject body pins its connection, so a
+// handler that skips Close on any early return leaks one connection per request.
+func TestServeHTTPClosesObjectBody(t *testing.T) {
+	for _, tt := range serveHTTPTests {
+		t.Run(tt.Name, func(t *testing.T) {
+			tracker := &bodyTracker{}
+			serveFakeRequest(t, testBucketContents, trackingClient(tracker), tt)
+
+			if n := tracker.open.Load(); n != 0 {
+				t.Errorf("%d S3 response bodies left open", n)
+			}
+		})
+	}
+}
+
+// failingWriter is a ResponseWriter whose client went away, so every body write fails.
+type failingWriter struct {
+	header http.Header
+}
+
+func (f *failingWriter) Header() http.Header       { return f.header }
+func (f *failingWriter) Write([]byte) (int, error) { return 0, errors.New("client went away") }
+func (f *failingWriter) WriteHeader(int)           {}
+
+// TestServeHTTPClosesObjectBodyOnWriteError covers the copy-error return, where the client
+// disconnects mid-download and the rest of the S3 body is never read.
+func TestServeHTTPClosesObjectBodyOnWriteError(t *testing.T) {
+	srv := httptest.NewServer(testBucketContents)
+	t.Cleanup(srv.Close)
+
+	tracker := &bodyTracker{}
+	h := newTestHandler(srv.URL, trackingClient(tracker)(srv), proxy.Options{})
+	h.ServeHTTP(&failingWriter{header: http.Header{}}, httptest.NewRequest(http.MethodGet, "/file.txt", nil))
+
+	if n := tracker.open.Load(); n != 0 {
+		t.Errorf("%d S3 response bodies left open", n)
 	}
 }
