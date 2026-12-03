@@ -144,8 +144,7 @@ func (h *handler) serveFile(w http.ResponseWriter, r *http.Request, path string)
 		var respErr *awshttp.ResponseError
 		if errors.As(err, &respErr) && respErr.HTTPStatusCode() != 0 {
 			var code, msg string
-			var apiErr smithy.APIError
-			if errors.As(err, &apiErr) {
+			if apiErr, ok := errors.AsType[smithy.APIError](err); ok {
 				code, msg = apiErr.ErrorCode(), apiErr.ErrorMessage()
 			}
 
