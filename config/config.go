@@ -16,7 +16,7 @@ import (
 )
 
 var (
-	reVarSubsitution = regexp.MustCompile("\\{[^}]+\\}")
+	reVarSubsitution = regexp.MustCompile(`\{[^}]+\}`)
 )
 
 type CacheSettings struct {

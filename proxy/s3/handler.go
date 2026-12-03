@@ -44,7 +44,7 @@ func NewHandler(region, bucket string, opts proxy.Options) (http.Handler, error)
 	}
 
 	if bucket == "" {
-		return nil, errors.New("Bucket name is required")
+		return nil, errors.New("bucket name is required")
 	}
 
 	return &handler{
@@ -74,14 +74,14 @@ func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 	if path == "" || strings.HasSuffix(path, "/") {
 		var foundPath string
-		for _, candidate := range h.Options.IndexFiles {
+		for _, candidate := range h.IndexFiles {
 			if h.hasObject(r, path+candidate) {
 				foundPath = path + candidate
 				break
 			}
 		}
 		if foundPath == "" {
-			if h.Options.Autoindex != nil && *h.Options.Autoindex {
+			if h.Autoindex != nil && *h.Autoindex {
 				if path == "/" {
 					h.serveDirectoryListing(w, r, "")
 				} else {
@@ -164,7 +164,7 @@ func (h *handler) serveFile(w http.ResponseWriter, r *http.Request, path string)
 		}
 		return
 	}
-	defer obj.Body.Close()
+	defer func() { _ = obj.Body.Close() }()
 
 	// Immediately handle website redirects
 	if aws.ToString(obj.WebsiteRedirectLocation) != "" {

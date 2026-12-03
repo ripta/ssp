@@ -96,7 +96,7 @@ func (f fakeS3) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 
 		w.Header().Set("Content-Type", "application/xml")
-		io.WriteString(w, body)
+		_, _ = io.WriteString(w, body)
 		return
 	}
 
@@ -113,7 +113,7 @@ func (f fakeS3) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 		w.Header().Set("Content-Type", "application/xml")
 		w.WriteHeader(obj.ErrorStatus)
-		io.WriteString(w, obj.ErrorXML)
+		_, _ = io.WriteString(w, obj.ErrorXML)
 		return
 	}
 
@@ -123,7 +123,7 @@ func (f fakeS3) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Length", strconv.Itoa(len(obj.Body)))
 
 	if r.Method == http.MethodGet {
-		io.WriteString(w, obj.Body)
+		_, _ = io.WriteString(w, obj.Body)
 	}
 }
 
