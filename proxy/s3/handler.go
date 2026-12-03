@@ -1,6 +1,7 @@
 package s3
 
 import (
+	"context"
 	"errors"
 	"io"
 	"net/http"
@@ -9,10 +10,10 @@ import (
 	"time"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
-	"github.com/aws/aws-sdk-go-v2/aws/external"
+	awshttp "github.com/aws/aws-sdk-go-v2/aws/transport/http"
+	"github.com/aws/aws-sdk-go-v2/config"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
-	"github.com/aws/aws-sdk-go-v2/service/s3/s3iface"
-	"github.com/aws/aws-sdk-go/aws/awserr"
+	"github.com/aws/smithy-go"
 
 	"github.com/rs/zerolog"
 	"github.com/rs/zerolog/hlog"
@@ -21,7 +22,7 @@ import (
 )
 
 type handler struct {
-	Client s3iface.S3API
+	Client *s3.Client
 	Region string
 	Bucket string
 
@@ -30,7 +31,7 @@ type handler struct {
 
 // NewHandler creates a new HTTP handler under the default session configuration
 func NewHandler(region, bucket string, opts proxy.Options) (http.Handler, error) {
-	cfg, err := external.LoadDefaultAWSConfig()
+	cfg, err := config.LoadDefaultConfig(context.Background())
 	if err != nil {
 		return nil, err
 	}
@@ -47,11 +48,17 @@ func NewHandler(region, bucket string, opts proxy.Options) (http.Handler, error)
 	}
 
 	return &handler{
-		Client:  s3.New(cfg),
+		Client:  s3.NewFromConfig(cfg, withQuietChecksumSkips),
 		Region:  region,
 		Bucket:  bucket,
 		Options: opts,
 	}, nil
+}
+
+// withQuietChecksumSkips stops the client from logging every GetObject of an object stored without
+// a checksum. The SDK still validates checksums when S3 sends one.
+func withQuietChecksumSkips(o *s3.Options) {
+	o.DisableLogOutputChecksumValidationSkipped = true
 }
 
 func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -107,21 +114,21 @@ func (h *handler) serveDirectoryListing(w http.ResponseWriter, r *http.Request, 
 	var files []proxy.DirectoryEntry
 	for _, content := range obj.Contents {
 		files = append(files, proxy.DirectoryEntry{
-			Name:    strings.TrimPrefix(aws.StringValue(content.Key), path),
-			Size:    aws.Int64Value(content.Size),
+			Name:    strings.TrimPrefix(aws.ToString(content.Key), path),
+			Size:    aws.ToInt64(content.Size),
 			ModTime: content.LastModified,
 		})
 	}
 
 	var prefixes []string
 	for _, cp := range obj.CommonPrefixes {
-		prefixes = append(prefixes, strings.TrimPrefix(aws.StringValue(cp.Prefix), path))
+		prefixes = append(prefixes, strings.TrimPrefix(aws.ToString(cp.Prefix), path))
 	}
 
 	listing := proxy.DirectoryListing{
 		Entries:     files,
 		Prefixes:    prefixes,
-		IsTruncated: aws.BoolValue(obj.IsTruncated),
+		IsTruncated: aws.ToBool(obj.IsTruncated),
 	}
 	if err = proxy.RenderDirectoryListing(w, listing); err != nil {
 		log.Error().Err(err).Msg("directory listing render error")
@@ -133,15 +140,24 @@ func (h *handler) serveFile(w http.ResponseWriter, r *http.Request, path string)
 	log := hlog.FromRequest(r)
 
 	// Request from S3
-	obj, err := h.getObject(path)
+	obj, err := h.getObject(r, path)
 	if err != nil {
-		if reqerr, ok := err.(awserr.RequestFailure); ok {
-			log.Error().Err(reqerr).
-				Int("amz_status_code", reqerr.StatusCode()).
-				Str("amz_code", reqerr.Code()).
-				Str("amz_request_id", reqerr.RequestID()).
+		// The SDK wraps transport failures in a ResponseError too, around a placeholder response with
+		// status 0. Only an error that S3 itself answered carries a status worth passing on.
+		var respErr *awshttp.ResponseError
+		if errors.As(err, &respErr) && respErr.HTTPStatusCode() != 0 {
+			var code, msg string
+			var apiErr smithy.APIError
+			if errors.As(err, &apiErr) {
+				code, msg = apiErr.ErrorCode(), apiErr.ErrorMessage()
+			}
+
+			log.Error().Err(err).
+				Int("amz_status_code", respErr.HTTPStatusCode()).
+				Str("amz_code", code).
+				Str("amz_request_id", respErr.ServiceRequestID()).
 				Msg("")
-			http.Error(w, reqerr.Message()+" Request ID: "+reqerr.RequestID(), reqerr.StatusCode())
+			http.Error(w, msg+" Request ID: "+respErr.ServiceRequestID(), respErr.HTTPStatusCode())
 		} else {
 			log.Error().Err(err).Msg("generic s3 download error")
 			http.Error(w, http.StatusText(http.StatusServiceUnavailable), http.StatusServiceUnavailable)
@@ -150,13 +166,13 @@ func (h *handler) serveFile(w http.ResponseWriter, r *http.Request, path string)
 	}
 
 	// Immediately handle website redirects
-	if aws.StringValue(obj.WebsiteRedirectLocation) != "" {
+	if aws.ToString(obj.WebsiteRedirectLocation) != "" {
 		copyStringHeader(w, "Location", obj.WebsiteRedirectLocation)
 		w.WriteHeader(http.StatusTemporaryRedirect)
 		return
 	}
 
-	if aws.StringValue(obj.ContentType) == "application/x-directory" && !strings.HasSuffix(r.RequestURI, "/") {
+	if aws.ToString(obj.ContentType) == "application/x-directory" && !strings.HasSuffix(r.RequestURI, "/") {
 		dirpath := r.RequestURI + "/"
 		copyStringHeader(w, "Location", &dirpath)
 		w.WriteHeader(http.StatusTemporaryRedirect)
@@ -170,10 +186,10 @@ func (h *handler) serveFile(w http.ResponseWriter, r *http.Request, path string)
 	copyStringHeader(w, "Content-Language", obj.ContentLanguage)
 	copyStringHeader(w, "Content-Type", obj.ContentType)
 	copyStringHeader(w, "ETag", obj.ETag)
-	copyStringHeader(w, "Expires", obj.Expires)
+	copyStringHeader(w, "Expires", obj.ExpiresString)
 
 	// Copy the Last-Modified header as long as it's not the zero value
-	if t := aws.TimeValue(obj.LastModified); !t.Equal(time.Time{}) {
+	if t := aws.ToTime(obj.LastModified); !t.Equal(time.Time{}) {
 		s := t.UTC().Format(http.TimeFormat)
 		copyStringHeader(w, "Last-Modified", &s)
 	}
@@ -186,7 +202,7 @@ func (h *handler) serveFile(w http.ResponseWriter, r *http.Request, path string)
 
 	// Return "204 No Content" only if a Content-Length header in fact exists AND it's zero
 	if obj.ContentLength != nil {
-		v := aws.Int64Value(obj.ContentLength)
+		v := aws.ToInt64(obj.ContentLength)
 		if v == 0 {
 			w.WriteHeader(http.StatusNoContent)
 			return
@@ -195,7 +211,7 @@ func (h *handler) serveFile(w http.ResponseWriter, r *http.Request, path string)
 	}
 
 	// Prepare "206 Partial Content" if Content-Range was returned
-	if aws.StringValue(obj.ContentRange) != "" {
+	if aws.ToString(obj.ContentRange) != "" {
 		copyStringHeader(w, "Content-Range", obj.ContentRange)
 		w.WriteHeader(http.StatusPartialContent)
 	}
@@ -211,18 +227,16 @@ func (h *handler) hasObject(r *http.Request, path string) bool {
 		Bucket: aws.String(h.Bucket),
 		Key:    aws.String(path),
 	}
-	q := h.Client.HeadObjectRequest(i)
-	q.SetContext(r.Context())
-	_, err := q.Send()
+	_, err := h.Client.HeadObject(r.Context(), i)
 	return err == nil
 }
 
-func (h *handler) getObject(path string) (*s3.GetObjectOutput, error) {
-	r := &s3.GetObjectInput{
+func (h *handler) getObject(r *http.Request, path string) (*s3.GetObjectOutput, error) {
+	i := &s3.GetObjectInput{
 		Bucket: aws.String(h.Bucket),
 		Key:    aws.String(path),
 	}
-	return h.Client.GetObjectRequest(r).Send()
+	return h.Client.GetObject(r.Context(), i)
 }
 
 func (h *handler) listObjects(r *http.Request, prefix string) (*s3.ListObjectsV2Output, error) {
@@ -231,13 +245,11 @@ func (h *handler) listObjects(r *http.Request, prefix string) (*s3.ListObjectsV2
 		Prefix:    aws.String(prefix),
 		Delimiter: aws.String("/"),
 	}
-	q := h.Client.ListObjectsV2Request(i)
-	q.SetContext(r.Context())
-	return q.Send()
+	return h.Client.ListObjectsV2(r.Context(), i)
 }
 
 func copyStringHeader(w http.ResponseWriter, k string, v *string) {
-	if s := aws.StringValue(v); s != "" {
+	if s := aws.ToString(v); s != "" {
 		w.Header().Add(k, s)
 	}
 }
