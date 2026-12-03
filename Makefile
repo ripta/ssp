@@ -4,6 +4,10 @@ VERSION := $(shell git describe --tags --dirty 2>/dev/null || echo v0.0.1)
 PKGS = $(or $(PKG),$(shell go list ./...))
 FIXFILES = $(shell go tool goimports -l $(shell go list -f '{{.Dir}}' ./...))
 
+# Where install copies binaries: GOBIN, or GOPATH/bin when GOBIN is unset, the same place go install
+# uses. Both come from go env, which knows the defaults even when the environment sets neither.
+BINDIR = $(or $(shell go env GOBIN),$(shell go env GOPATH)/bin)
+
 V = 0
 Q = $(if $(filter 1,$V),,@)
 
@@ -31,11 +35,12 @@ fmt:
 		done
 
 install: all
-	$Q [ -e "$(GOPATH)/bin" ] || mkdir $(GOPATH)/bin
+	$Q mkdir -p "$(BINDIR)"
 	$Q for bin in bin/*; \
 		do \
-			[ -e "$(GOPATH)/$$bin" ] && rm "$(GOPATH)/$$bin"; \
-			cp -pv $$bin $(GOPATH)/bin; \
+			dest="$(BINDIR)/$$(basename $$bin)"; \
+			[ -e "$$dest" ] && rm "$$dest"; \
+			cp -pv $$bin "$$dest"; \
 		done
 
 release: fmt vet
