@@ -68,9 +68,11 @@ ci: fmt-check lint test ## Run exactly what CI runs, without changing any files
 
 ##@ Lint
 
+# go run builds golangci-lint at the pinned version against its own go.mod, so its dependencies stay
+# out of ssp's module graph. The standard linter set includes go vet.
 .PHONY: lint
-lint: ## Run go vet
-	go vet ./...
+lint: ## Run golangci-lint with the checks in .golangci.yml
+	go run github.com/golangci/golangci-lint/v2/cmd/golangci-lint@v2.15.0 run ./...
 
 .PHONY: fmt
 fmt: ## Format every Go file in place with goimports
