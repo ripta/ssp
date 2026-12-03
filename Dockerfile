@@ -1,4 +1,4 @@
-FROM golang:1.26-trixie AS builder
+FROM golang:1.27-trixie AS builder
 
 ENV CGO_ENABLED=0
 ENV GO111MODULE=on
@@ -15,7 +15,7 @@ COPY . .
 RUN go build -v -ldflags "-s -w -X main.BuildVersion=$VERSION -X main.BuildDate=$BUILD_DATE -X main.BuildEnvironment=prod" -o bin/ssp ./cmd/ssp
 
 
-FROM debian:bookworm
+FROM debian:trixie
 RUN apt update \
   && apt install -y ca-certificates \
   && apt clean
