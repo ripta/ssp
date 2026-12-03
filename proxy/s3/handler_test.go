@@ -310,6 +310,31 @@ func TestServeHTTP(t *testing.T) {
 	}
 }
 
+// TestServeHTTPRootIndex checks that a request for the bucket root finds an index file stored at the
+// top level of the bucket, whose key has no leading slash.
+func TestServeHTTPRootIndex(t *testing.T) {
+	fake := fakeS3{Objects: map[string]fakeObject{
+		"index.html": {Body: "<p>root</p>", Headers: map[string]string{"Content-Type": "text/html"}},
+	}}
+
+	resp := serveFakeRequest(t, fake, (*httptest.Server).Client, serveHTTPTest{
+		Path:    "/",
+		Options: proxy.Options{IndexFiles: []string{"index.html"}},
+	})
+
+	if resp.StatusCode != http.StatusOK {
+		t.Errorf("status = %d, want %d", resp.StatusCode, http.StatusOK)
+	}
+
+	body, err := io.ReadAll(resp.Body)
+	if err != nil {
+		t.Fatalf("reading response body: %v", err)
+	}
+	if got, want := string(body), "<p>root</p>"; got != want {
+		t.Errorf("body = %q, want %q", got, want)
+	}
+}
+
 // TestServeHTTPUnreachable checks that a transport failure, which carries no S3 status, becomes a
 // 503 rather than leaking the error text.
 func TestServeHTTPUnreachable(t *testing.T) {

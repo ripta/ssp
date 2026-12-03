@@ -62,10 +62,7 @@ func withQuietChecksumSkips(o *s3.Options) {
 }
 
 func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
-	path := r.URL.Path
-	if path != "/" {
-		path = strings.TrimPrefix(path, "/")
-	}
+	path := strings.TrimPrefix(r.URL.Path, "/")
 
 	log := hlog.FromRequest(r)
 	log.UpdateContext(func(c zerolog.Context) zerolog.Context {
@@ -75,7 +72,7 @@ func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			Str("s3_key", path)
 	})
 
-	if strings.HasSuffix(path, "/") {
+	if path == "" || strings.HasSuffix(path, "/") {
 		var foundPath string
 		for _, candidate := range h.Options.IndexFiles {
 			if h.hasObject(r, path+candidate) {
