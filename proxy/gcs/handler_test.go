@@ -3,12 +3,15 @@ package gcs
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"strconv"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 
 	"cloud.google.com/go/storage"
@@ -133,16 +136,37 @@ func (f fakeGCS) serveMedia(w http.ResponseWriter, name string) {
 	_, _ = io.WriteString(w, obj.Body)
 }
 
+var fileAttrs = raw.Object{
+	CacheControl:       "max-age=60",
+	ContentDisposition: "inline",
+	ContentLanguage:    "en",
+	ContentType:        "text/plain",
+	TimeCreated:        "2026-01-02T03:04:05Z",
+}
+
+// noObjectHeaders lists the passthrough headers with an empty value. A failed read must not send
+// any of the object's headers, so an error response checks each one is absent.
+var noObjectHeaders = map[string]string{
+	"Cache-Control":       "",
+	"Content-Disposition": "",
+	"Content-Language":    "",
+	"Last-Modified":       "",
+}
+
 var testBucketContents = fakeGCS{
 	"file.txt": {
-		Body: "hello world",
-		Attrs: raw.Object{
-			CacheControl:       "max-age=60",
-			ContentDisposition: "inline",
-			ContentLanguage:    "en",
-			ContentType:        "text/plain",
-			TimeCreated:        "2026-01-02T03:04:05Z",
-		},
+		Body:  "hello world",
+		Attrs: fileAttrs,
+	},
+	"vanishing.txt": {
+		Body:       "gone soon",
+		Attrs:      fileAttrs,
+		ReadStatus: http.StatusNotFound,
+	},
+	"flaky.txt": {
+		Body:       "never arrives",
+		Attrs:      fileAttrs,
+		ReadStatus: http.StatusInternalServerError,
 	},
 	"empty.txt": {
 		Attrs: raw.Object{ContentType: "text/plain"},
@@ -187,6 +211,20 @@ var serveHTTPTests = []serveHTTPTest{
 		Name:       "empty object",
 		Path:       "/empty.txt",
 		WantStatus: http.StatusNoContent,
+	},
+	{
+		Name:       "object deleted between lookup and read is a 404",
+		Path:       "/vanishing.txt",
+		WantStatus: http.StatusNotFound,
+		WantHeader: noObjectHeaders,
+		WantBody:   "Not Found\n",
+	},
+	{
+		Name:       "read failure passes through without the GCS message",
+		Path:       "/flaky.txt",
+		WantStatus: http.StatusInternalServerError,
+		WantHeader: noObjectHeaders,
+		WantBody:   "Internal Server Error\n",
 	},
 	{
 		Name:       "missing object is a 404",
@@ -271,5 +309,81 @@ func TestServeHTTPUnreachable(t *testing.T) {
 	}
 	if got, want := rec.Body.String(), "Service Unavailable\n"; got != want {
 		t.Errorf("body = %q, want %q", got, want)
+	}
+}
+
+// bodyTracker wraps the storage client's transport and counts response bodies it handed out that
+// nobody has closed yet.
+type bodyTracker struct {
+	base http.RoundTripper
+	open atomic.Int64
+}
+
+func (b *bodyTracker) RoundTrip(req *http.Request) (*http.Response, error) {
+	resp, err := b.base.RoundTrip(req)
+	if err != nil {
+		return nil, err
+	}
+
+	b.open.Add(1)
+	resp.Body = &trackedBody{ReadCloser: resp.Body, tracker: b}
+	return resp, nil
+}
+
+type trackedBody struct {
+	io.ReadCloser
+	tracker *bodyTracker
+	once    sync.Once
+}
+
+func (t *trackedBody) Close() error {
+	t.once.Do(func() { t.tracker.open.Add(-1) })
+	return t.ReadCloser.Close()
+}
+
+func trackingClient(tracker *bodyTracker) func(*httptest.Server) *http.Client {
+	return func(srv *httptest.Server) *http.Client {
+		tracker.base = srv.Client().Transport
+		return &http.Client{Transport: tracker}
+	}
+}
+
+// TestServeHTTPClosesObjectBody checks that no GCS response body is left open once the handler
+// returns, on every path through serveFile. An object reader that is never closed pins its
+// connection, so the handler would leak one connection per download.
+func TestServeHTTPClosesObjectBody(t *testing.T) {
+	for _, tt := range serveHTTPTests {
+		t.Run(tt.Name, func(t *testing.T) {
+			tracker := &bodyTracker{}
+			serveFakeRequest(t, testBucketContents, trackingClient(tracker), tt)
+
+			if n := tracker.open.Load(); n != 0 {
+				t.Errorf("%d GCS response bodies left open", n)
+			}
+		})
+	}
+}
+
+// failingWriter is a ResponseWriter whose client went away, so every body write fails.
+type failingWriter struct {
+	header http.Header
+}
+
+func (f *failingWriter) Header() http.Header       { return f.header }
+func (f *failingWriter) Write([]byte) (int, error) { return 0, errors.New("client went away") }
+func (f *failingWriter) WriteHeader(int)           {}
+
+// TestServeHTTPClosesObjectBodyOnWriteError covers the copy-error return, where the client
+// disconnects mid-download and the rest of the object is never read.
+func TestServeHTTPClosesObjectBodyOnWriteError(t *testing.T) {
+	srv := httptest.NewServer(testBucketContents)
+	t.Cleanup(srv.Close)
+
+	tracker := &bodyTracker{}
+	h := newTestHandler(t, srv.URL, trackingClient(tracker)(srv), proxy.Options{})
+	h.ServeHTTP(&failingWriter{header: http.Header{}}, httptest.NewRequest(http.MethodGet, "/file.txt", nil))
+
+	if n := tracker.open.Load(); n != 0 {
+		t.Errorf("%d GCS response bodies left open", n)
 	}
 }

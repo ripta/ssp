@@ -159,7 +159,36 @@ func (h *handler) serveFile(w http.ResponseWriter, r *http.Request, path string)
 		return
 	}
 
-	// Copy common headers from S3 to the response
+	// An empty object has nothing to read, so it skips the reader.
+	if attrs.Size == 0 {
+		copyObjectHeaders(w, attrs)
+		w.WriteHeader(http.StatusNoContent)
+		return
+	}
+
+	// Open the reader before setting any object headers. http.Error keeps headers already set, so a
+	// failed read would send them along with the error. A Content-Encoding of gzip on a plain-text
+	// error body breaks the client outright.
+	body, err := obj.NewReader(r.Context())
+	if err != nil {
+		log.Error().Err(err).Msg("")
+		status := errorStatus(err)
+		http.Error(w, http.StatusText(status), status)
+		return
+	}
+	defer body.Close()
+
+	copyObjectHeaders(w, attrs)
+	copyStringHeader(w, "Content-Length", strconv.FormatInt(attrs.Size, 10))
+
+	if n, err := io.Copy(w, body); err != nil {
+		log.Error().Err(err).Int64("bytes_written", n).Msg("")
+		return
+	}
+}
+
+// copyObjectHeaders copies the object's passthrough headers from GCS to the response.
+func copyObjectHeaders(w http.ResponseWriter, attrs *storage.ObjectAttrs) {
 	copyStringHeader(w, "Cache-Control", attrs.CacheControl)
 	copyStringHeader(w, "Content-Disposition", attrs.ContentDisposition)
 	copyStringHeader(w, "Content-Encoding", attrs.ContentEncoding)
@@ -170,19 +199,6 @@ func (h *handler) serveFile(w http.ResponseWriter, r *http.Request, path string)
 	if t := attrs.Created; !t.Equal(time.Time{}) {
 		s := t.UTC().Format(http.TimeFormat)
 		copyStringHeader(w, "Last-Modified", s)
-	}
-
-	// Return "204 No Content" only if a Content-Length header in fact exists AND it's zero
-	if attrs.Size == 0 {
-		w.WriteHeader(http.StatusNoContent)
-		return
-	}
-	copyStringHeader(w, "Content-Length", strconv.FormatInt(attrs.Size, 10))
-
-	body, err := obj.NewReader(r.Context())
-	if n, err := io.Copy(w, body); err != nil {
-		log.Error().Err(err).Int64("bytes_written", n).Msg("")
-		return
 	}
 }
 
