@@ -5,7 +5,7 @@ import (
 	"errors"
 	"io"
 	"net/http"
-	pathpkg "path"
+	"path"
 	"strconv"
 	"strings"
 	"time"
@@ -250,7 +250,7 @@ func (h *handler) getObject(r *http.Request, path string) (*s3.GetObjectOutput, 
 // go through here.
 func objectKey(key string) string {
 	p := "/" + key
-	cleaned := pathpkg.Clean(p)
+	cleaned := path.Clean(p)
 	if strings.HasSuffix(p, "/") && !strings.HasSuffix(cleaned, "/") {
 		cleaned += "/"
 	}
