@@ -3,21 +3,19 @@ package gcs
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"strconv"
 	"strings"
-	"sync"
-	"sync/atomic"
 	"testing"
 
 	"cloud.google.com/go/storage"
 	"google.golang.org/api/option"
 	raw "google.golang.org/api/storage/v1"
 
+	"github.com/ripta/ssp/internal/proxytest"
 	"github.com/ripta/ssp/proxy"
 )
 
@@ -312,66 +310,21 @@ func TestServeHTTPUnreachable(t *testing.T) {
 	}
 }
 
-// bodyTracker wraps the storage client's transport and counts response bodies it handed out that
-// nobody has closed yet.
-type bodyTracker struct {
-	base http.RoundTripper
-	open atomic.Int64
-}
-
-func (b *bodyTracker) RoundTrip(req *http.Request) (*http.Response, error) {
-	resp, err := b.base.RoundTrip(req)
-	if err != nil {
-		return nil, err
-	}
-
-	b.open.Add(1)
-	resp.Body = &trackedBody{ReadCloser: resp.Body, tracker: b}
-	return resp, nil
-}
-
-type trackedBody struct {
-	io.ReadCloser
-	tracker *bodyTracker
-	once    sync.Once
-}
-
-func (t *trackedBody) Close() error {
-	t.once.Do(func() { t.tracker.open.Add(-1) })
-	return t.ReadCloser.Close()
-}
-
-func trackingClient(tracker *bodyTracker) func(*httptest.Server) *http.Client {
-	return func(srv *httptest.Server) *http.Client {
-		tracker.base = srv.Client().Transport
-		return &http.Client{Transport: tracker}
-	}
-}
-
 // TestServeHTTPClosesObjectBody checks that no GCS response body is left open once the handler
 // returns, on every path through serveFile. An object reader that is never closed pins its
 // connection, so the handler would leak one connection per download.
 func TestServeHTTPClosesObjectBody(t *testing.T) {
 	for _, tt := range serveHTTPTests {
 		t.Run(tt.Name, func(t *testing.T) {
-			tracker := &bodyTracker{}
-			serveFakeRequest(t, testBucketContents, trackingClient(tracker), tt)
+			tracker := &proxytest.BodyTracker{}
+			serveFakeRequest(t, testBucketContents, tracker.Client, tt)
 
-			if n := tracker.open.Load(); n != 0 {
+			if n := tracker.Open(); n != 0 {
 				t.Errorf("%d GCS response bodies left open", n)
 			}
 		})
 	}
 }
-
-// failingWriter is a ResponseWriter whose client went away, so every body write fails.
-type failingWriter struct {
-	header http.Header
-}
-
-func (f *failingWriter) Header() http.Header       { return f.header }
-func (f *failingWriter) Write([]byte) (int, error) { return 0, errors.New("client went away") }
-func (f *failingWriter) WriteHeader(int)           {}
 
 // TestServeHTTPClosesObjectBodyOnWriteError covers the copy-error return, where the client
 // disconnects mid-download and the rest of the object is never read.
@@ -379,11 +332,11 @@ func TestServeHTTPClosesObjectBodyOnWriteError(t *testing.T) {
 	srv := httptest.NewServer(testBucketContents)
 	t.Cleanup(srv.Close)
 
-	tracker := &bodyTracker{}
-	h := newTestHandler(t, srv.URL, trackingClient(tracker)(srv), proxy.Options{})
-	h.ServeHTTP(&failingWriter{header: http.Header{}}, httptest.NewRequest(http.MethodGet, "/file.txt", nil))
+	tracker := &proxytest.BodyTracker{}
+	h := newTestHandler(t, srv.URL, tracker.Client(srv), proxy.Options{})
+	h.ServeHTTP(&proxytest.FailingWriter{}, httptest.NewRequest(http.MethodGet, "/file.txt", nil))
 
-	if n := tracker.open.Load(); n != 0 {
+	if n := tracker.Open(); n != 0 {
 		t.Errorf("%d GCS response bodies left open", n)
 	}
 }

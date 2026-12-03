@@ -46,7 +46,11 @@ func newClient(ctx context.Context, keyFile string) (*storage.Client, error) {
 	if keyFile == "" {
 		return storage.NewClient(ctx)
 	}
-	return storage.NewClient(ctx, option.WithCredentialsFile(keyFile))
+
+	// gcs_key_file has always accepted every credential type the client library understands. The
+	// typed replacement would declare a single type, which a later library release could enforce and
+	// so reject key files that load today.
+	return storage.NewClient(ctx, option.WithCredentialsFile(keyFile)) //nolint:staticcheck // see above
 }
 
 func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -61,7 +65,7 @@ func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 	if path == "" || strings.HasSuffix(path, "/") {
 		var foundPath string
-		for _, candidate := range h.Options.IndexFiles {
+		for _, candidate := range h.IndexFiles {
 			if h.hasObject(r, path+candidate) {
 				foundPath = path + candidate
 				break
@@ -69,7 +73,7 @@ func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 
 		if foundPath == "" {
-			if h.Options.Autoindex != nil && *h.Options.Autoindex {
+			if h.Autoindex != nil && *h.Autoindex {
 				if path == "/" {
 					h.serveDirectoryListing(w, r, "")
 				} else {
@@ -176,7 +180,7 @@ func (h *handler) serveFile(w http.ResponseWriter, r *http.Request, path string)
 		http.Error(w, http.StatusText(status), status)
 		return
 	}
-	defer body.Close()
+	defer func() { _ = body.Close() }()
 
 	copyObjectHeaders(w, attrs)
 	copyStringHeader(w, "Content-Length", strconv.FormatInt(attrs.Size, 10))

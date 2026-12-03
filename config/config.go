@@ -1,8 +1,8 @@
 package config
 
 import (
-	"io/ioutil"
 	"net/http"
+	"os"
 	"regexp"
 	"strings"
 	"time"
@@ -16,7 +16,7 @@ import (
 )
 
 var (
-	reVarSubsitution = regexp.MustCompile("\\{[^}]+\\}")
+	reVarSubsitution = regexp.MustCompile(`\{[^}]+\}`)
 )
 
 type CacheSettings struct {
@@ -42,8 +42,8 @@ type ConfigRoot struct {
 	Defaults *ConfigHandler   `json:"defaults" yaml:"defaults"`
 	Handlers []*ConfigHandler `json:"handlers" yaml:"handlers"`
 
-	Cache CacheSettings `json:"cache_settings,omitempty" yaml:"cache_settings,omitempty"`
-	Proxy ProxySettings `json:"proxy_settings,omitempty" yaml:"proxy_settings,omitempty"`
+	Cache CacheSettings `json:"cache_settings" yaml:"cache_settings,omitempty"`
+	Proxy ProxySettings `json:"proxy_settings" yaml:"proxy_settings,omitempty"`
 
 	Debug bool `json:"debug,omitempty" yaml:"debug,omitempty"`
 }
@@ -54,7 +54,7 @@ type ProxySettings struct {
 }
 
 func Load(filename string) (*ConfigRoot, error) {
-	data, err := ioutil.ReadFile(filename)
+	data, err := os.ReadFile(filename)
 	if err != nil {
 		return nil, err
 	}

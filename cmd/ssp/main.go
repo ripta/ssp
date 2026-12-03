@@ -95,13 +95,12 @@ func debugModuleHandler(w http.ResponseWriter, r *http.Request) {
 	}
 
 	w.WriteHeader(http.StatusOK)
-	w.Write(p)
-	return
+	_, _ = w.Write(p)
 }
 
 func healthzHandler(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusOK)
-	fmt.Fprintln(w, "ok")
+	_, _ = fmt.Fprintln(w, "ok")
 }
 
 func newHandlerChain(log zerolog.Logger, cfg *config.ConfigRoot) alice.Chain {
@@ -148,7 +147,7 @@ func newHandlerChain(log zerolog.Logger, cfg *config.ConfigRoot) alice.Chain {
 // set to ["http", "https"].
 func proxyHeaderRewriteHandler(next http.Handler) http.Handler {
 	fn := func(w http.ResponseWriter, r *http.Request) {
-		if v := r.Header.Get(http.CanonicalHeaderKey("X-Forwarded-Host")); v != "" {
+		if v := r.Header.Get("X-Forwarded-Host"); v != "" {
 			r.Host = v
 		}
 		next.ServeHTTP(w, r)
