@@ -2,6 +2,7 @@ package gcs
 
 import (
 	"context"
+	"errors"
 	"io"
 	"net/http"
 	"strconv"
@@ -9,6 +10,7 @@ import (
 	"time"
 
 	"cloud.google.com/go/storage"
+	"google.golang.org/api/googleapi"
 	"google.golang.org/api/iterator"
 	"google.golang.org/api/option"
 
@@ -145,7 +147,8 @@ func (h *handler) serveFile(w http.ResponseWriter, r *http.Request, path string)
 	obj, attrs, err := h.getObject(r, path)
 	if err != nil {
 		log.Error().Err(err).Msg("")
-		http.Error(w, http.StatusText(http.StatusServiceUnavailable), http.StatusServiceUnavailable)
+		status := errorStatus(err)
+		http.Error(w, http.StatusText(status), status)
 		return
 	}
 
@@ -181,6 +184,26 @@ func (h *handler) serveFile(w http.ResponseWriter, r *http.Request, path string)
 		log.Error().Err(err).Int64("bytes_written", n).Msg("")
 		return
 	}
+}
+
+// errorStatus picks the response status for a failed GCS call. A missing object is a 404. Any other
+// error GCS answered keeps GCS's status. An error with no usable GCS status, such as a transport
+// failure, is a 503.
+//
+// Callers send only the status text as the body. GCS error messages name the bucket, the service
+// account, and its project, so they go to the log and never to the client.
+func errorStatus(err error) int {
+	if errors.Is(err, storage.ErrObjectNotExist) {
+		return http.StatusNotFound
+	}
+
+	// A googleapi.Error can carry any non-2xx code, but only an error status makes sense to send on.
+	// http.Error panics on a code outside 100-999.
+	if apiErr, ok := errors.AsType[*googleapi.Error](err); ok && apiErr.Code >= 400 && apiErr.Code <= 599 {
+		return apiErr.Code
+	}
+
+	return http.StatusServiceUnavailable
 }
 
 func copyStringHeader(w http.ResponseWriter, k, v string) {
