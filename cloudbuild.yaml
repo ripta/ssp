@@ -1,5 +1,7 @@
-images:
-  - 'gcr.io/$PROJECT_ID/ssp:commit-$SHORT_SHA'
+# Triggers: ssp-pr and ssp-main in us-central1.
+#
+# Every build runs CI and builds the image, but only a push to master pushes it. There is no
+# top-level `images:` list, because Cloud Build pushes that list on every build.
 
 steps:
 
@@ -14,4 +16,20 @@ steps:
 
   - id: Push
     name: 'gcr.io/cloud-builders/docker'
-    args: ['push', 'gcr.io/$PROJECT_ID/ssp:commit-$SHORT_SHA']
+    entrypoint: 'bash'
+    args:
+      - '-c'
+      - |
+        # BRANCH_NAME is the head branch on a PR build, and a fork's head can be named master. Do not
+        # give _PR_NUMBER a default here, because a default overrides the value the PR trigger provides.
+        if [[ "$BRANCH_NAME" != "master" || -n "$_PR_NUMBER" ]]; then
+          echo "Not a push to master; the image was built but will not be pushed"
+          exit 0
+        fi
+
+        docker push "gcr.io/$PROJECT_ID/ssp:commit-$SHORT_SHA"
+
+timeout: 2700s
+
+options:
+  logging: CLOUD_LOGGING_ONLY
